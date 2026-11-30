@@ -14,11 +14,14 @@ Usage:
 
 import argparse
 import sys
-from collections import Counter
+from collections import Counter, deque
 
 from sre_ai_toolkit.common import add_common_args, ask, run
 
 DEFAULT_LINES = 150
+# One pathological line (a serialized request body, a stack of base64) should not
+# be able to turn a 150-line sample into a megabyte prompt.
+MAX_LINE_CHARS = 2000
 
 SYSTEM_PROMPT = """You are an expert SRE log analyst.
 You receive a batch of log lines and produce a triage-ready anomaly report.
@@ -40,20 +43,35 @@ Format your response with these exact sections:
 Be specific. Quote exact log lines when calling attention to something."""
 
 
+def _clip(line: str) -> str:
+    line = line.rstrip("\n")
+    return line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS] + " …[truncated]"
+
+
 def load_logs(args: argparse.Namespace) -> list[str]:
+    if args.lines < 1:
+        # `lines[-0:]` is the whole list: --lines 0 used to send the entire file.
+        raise ValueError("--lines must be at least 1")
+    keywords = (
+        [s.strip().upper() for s in args.severity.split(",") if s.strip()]
+        if args.severity
+        else None
+    )
+
+    def keep(line: str) -> bool:
+        return bool(line.strip()) and (
+            keywords is None or any(k in line.upper() for k in keywords)
+        )
+
+    # Stream and keep only the tail, instead of reading a multi-GB log into memory.
+    # errors="replace": one non-UTF-8 byte used to abort the whole run.
     if args.stdin:
-        lines = sys.stdin.readlines()
+        source = sys.stdin
+        tail = deque((_clip(ln) for ln in source if keep(ln)), maxlen=args.lines)
     else:
-        with open(args.log) as f:
-            lines = f.readlines()
-
-    lines = [line.rstrip("\n") for line in lines if line.strip()]
-
-    if args.severity:
-        keywords = [s.strip().upper() for s in args.severity.split(",")]
-        lines = [line for line in lines if any(k in line.upper() for k in keywords)]
-
-    return lines[-args.lines :]  # tail the requested number of lines
+        with open(args.log, encoding="utf-8", errors="replace") as f:
+            tail = deque((_clip(ln) for ln in f if keep(ln)), maxlen=args.lines)
+    return list(tail)
 
 
 def compute_stats(lines: list[str]) -> str:
