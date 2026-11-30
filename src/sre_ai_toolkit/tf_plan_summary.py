@@ -6,11 +6,16 @@ Usage:
     sre-tf-plan-summary --plan plan.json
     sre-tf-plan-summary --plan plan.json --fail-on high      # CI gate: exit 3 at/above "high"
     terraform show -json plan.out | sre-tf-plan-summary --stdin --format json
+    sre-tf-plan-summary --plan plan.json --offline --fail-on critical   # no API key, no network
 
 The plan is condensed locally before anything is sent: only resource addresses,
 types and actions leave the machine, never attribute values (which is where
 secrets live). Risk is computed from the plan first, and the model can raise it
 but never lower it — a deleted database is "critical" whatever the prose says.
+
+``--offline`` skips the model entirely: the brief is built from the plan alone
+and the risk is the deterministic floor. The CI gate then needs no API key and
+cannot be failed by an API outage.
 """
 
 from __future__ import annotations
@@ -152,6 +157,57 @@ def max_risk(a: str, b: str) -> str:
     return a if RISK_LEVELS.index(a) >= RISK_LEVELS.index(b) else b
 
 
+_WHY = {
+    ("replace", True): "replaced; a stateful resource is destroyed and recreated — data loss unless "
+    "it is restored or the new one is pointed at the old data",
+    ("delete", True): "deleted; a stateful resource — its data goes with it",
+    ("replace", False): "replaced (destroy then create); expect a brief outage and new identifiers",
+    ("delete", False): "deleted",
+}
+
+
+def offline_brief(condensed: dict[str, Any], floor: str) -> dict[str, Any]:
+    """A review brief from the plan alone: no model call, no network.
+
+    Notable changes are the destructive, stateful and security-boundary ones, most
+    dangerous first. The risk is exactly the deterministic floor.
+    """
+    changes = condensed["changes"]
+
+    def danger(c: dict[str, Any]) -> tuple[int, int, int]:
+        destructive = c["action"] in ("delete", "replace")
+        return (destructive and c["stateful"], destructive, c["security"])
+
+    notable = []
+    for c in sorted(changes, key=danger, reverse=True):
+        destructive = c["action"] in ("delete", "replace")
+        if not (destructive or c["security"]):
+            continue
+        why = _WHY.get((c["action"], c["stateful"]), c["action"])
+        if c["security"]:
+            why += "; changes a security boundary (IAM, network or encryption)"
+        notable.append({"address": c["address"], "why": why})
+
+    counts = ", ".join(f"{n} {a}" for a, n in sorted(condensed["counts"].items())) or "no changes"
+    questions = []
+    if any(c["stateful"] and c["action"] in ("delete", "replace") for c in changes):
+        questions.append("Is there a tested backup or snapshot for every stateful resource "
+                         "being deleted or replaced?")
+    if any(c["security"] for c in changes):
+        questions.append("Has someone who owns the security boundary reviewed the IAM, network "
+                         "or key changes?")
+    if condensed["drifted_outside_terraform"]:
+        questions.append("Was the drift detected outside Terraform intentional, and will this "
+                         "apply overwrite it?")
+    return {
+        "summary": f"Offline review (no model): {counts}. Risk is the deterministic floor.",
+        "risk": floor,
+        "notable_changes": notable,
+        "blast_radius": "Not assessed offline; see notable changes.",
+        "questions": questions,
+    }
+
+
 def render_markdown(brief: dict[str, Any], condensed: dict[str, Any]) -> str:
     counts = ", ".join(f"{n} {a}" for a, n in sorted(condensed["counts"].items())) or "no changes"
     lines = [
@@ -189,6 +245,12 @@ def main() -> None:
     parser.add_argument(
         "--fail-on", choices=RISK_LEVELS, help="Exit 3 when the final risk is at or above this"
     )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Do not call the model: build the brief from the plan and gate on the risk floor. "
+        "Needs no API key and works without network access",
+    )
     add_common_args(parser)
     args = parser.parse_args()
 
@@ -200,7 +262,9 @@ def main() -> None:
     condensed = condense_plan(plan)
     floor = risk_floor(condensed)
 
-    if not condensed["changes"] and not condensed["drifted_outside_terraform"]:
+    if args.offline:
+        brief = offline_brief(condensed, floor)
+    elif not condensed["changes"] and not condensed["drifted_outside_terraform"]:
         brief = {
             "summary": "No changes.",
             "risk": "low",

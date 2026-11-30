@@ -138,6 +138,14 @@ Behaviour common to every command:
     ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
+No API key in that job, or a gate that must not depend on an external API? Add `--offline`:
+the brief is built from the plan alone (destructive, stateful and security-boundary changes,
+most dangerous first) and the gate uses the deterministic risk floor.
+
+```yaml
+- run: sre-tf-plan-summary --plan plan.json --offline --fail-on critical >> "$GITHUB_STEP_SUMMARY"
+```
+
 The risk floor comes from the plan itself: replacing or deleting a stateful resource (databases,
 buckets, volumes, keys) is `critical`; any destroy or security-boundary change (IAM, security
 groups, firewall rules, policies) is at least `high`. The model can raise the risk, never lower it.
