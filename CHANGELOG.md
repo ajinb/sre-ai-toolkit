@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+- `sre-tf-plan-summary --offline` builds the brief from the plan alone, with no model call,
+  and gates on the deterministic risk floor. A CI gate then needs no API key and can't be
+  failed by an API outage.
+
 ### Security
 - **Prompts are now redacted locally before they're sent.** Logs, Slack threads, alert payloads
   and Kubernetes events used to go to the API verbatim, including any tokens, keys or

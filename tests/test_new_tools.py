@@ -60,3 +60,73 @@ def test_repeated_events_for_one_object_collapse_into_one_group():
     }
     groups = k8s.group_events([ev, ev, ev])
     assert len(groups) == 1 and groups[0]["count"] == 3
+
+
+# --------------------------------------------------------------------------- --offline
+
+
+def _run_cli(*argv, stdin=None, env=None):
+    import os
+    import subprocess
+    import sys
+
+    base = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    return subprocess.run(
+        [sys.executable, "-m", "sre_ai_toolkit.tf_plan_summary", *argv],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env={**base, **(env or {})},
+        check=False,
+    )
+
+
+def _plan(*changes):
+    return {
+        "terraform_version": "1.9.0",
+        "resource_changes": [
+            {"address": a, "type": t, "change": {"actions": acts}} for a, t, acts in changes
+        ],
+    }
+
+
+def test_offline_brief_ranks_stateful_destruction_first():
+    condensed = tf.condense_plan(
+        _plan(
+            ("aws_iam_role.app", "aws_iam_role", ["update"]),
+            ("aws_instance.web", "aws_instance", ["delete", "create"]),
+            ("aws_db_instance.main", "aws_db_instance", ["delete"]),
+            ("aws_sns_topic.t", "aws_sns_topic", ["create"]),
+        )
+    )
+    brief = tf.offline_brief(condensed, tf.risk_floor(condensed))
+    assert brief["risk"] == "critical"
+    assert [c["address"] for c in brief["notable_changes"]] == [
+        "aws_db_instance.main",
+        "aws_instance.web",
+        "aws_iam_role.app",
+    ]
+    assert any("backup" in q for q in brief["questions"])
+    assert any("security boundary" in q for q in brief["questions"])
+
+
+def test_offline_cli_gates_without_an_api_key():
+    plan = json.dumps(_plan(("aws_db_instance.main", "aws_db_instance", ["delete"])))
+    proc = _run_cli("--stdin", "--offline", "--fail-on", "critical", "--format", "json", stdin=plan)
+    assert proc.returncode == 3, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["risk"] == "critical" and out["risk_floor"] == "critical"
+    assert "[usage]" not in proc.stderr  # no model call was made
+
+
+def test_offline_cli_passes_a_benign_plan():
+    plan = json.dumps(_plan(("aws_sns_topic.t", "aws_sns_topic", ["create"])))
+    proc = _run_cli("--stdin", "--offline", "--fail-on", "high", stdin=plan)
+    assert proc.returncode == 0, proc.stderr
+    assert "risk: **LOW**" in proc.stdout
+
+
+def test_offline_works_on_the_bundled_example():
+    proc = _run_cli("--plan", str(EXAMPLES / "sample_plan.json"), "--offline")
+    assert proc.returncode == 0, proc.stderr
+    assert "Offline review" in proc.stdout
