@@ -111,6 +111,7 @@ finishes:
 | `--timeout` | `SRE_AI_TIMEOUT` | `120` | Request timeout, seconds |
 | `--dry-run` | — | off | Print the exact request and exit — no API call, no cost |
 | `--no-usage` | — | off | Suppress the `[usage] … in, … out · est. $…` line |
+| `--no-redact` | — | off | Send input verbatim. By default tokens, keys, credentialed URLs and `*_PASSWORD=`-style values are replaced with placeholders locally before anything is sent |
 
 ```text
 [usage] claude-opus-5-5: 2,184 in, 611 out · est. $0.0210

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- **Prompts are now redacted locally before they're sent.** Logs, Slack threads, alert payloads
+  and Kubernetes events used to go to the API verbatim, including any tokens, keys or
+  credentialed connection strings they contained. Every tool now replaces cloud, VCS, Slack,
+  Stripe and npm tokens, JWTs, private keys, `user:pass@` URLs, `Bearer`/`Basic` credentials and
+  `*_PASSWORD=` / `client_secret:`-style values with stable placeholders. A one-line count goes to
+  stderr. `--no-redact` opts out. `--dry-run` shows the redacted request.
+
+### Fixed
+- `sre-log-anomaly --lines 0` (or a negative value) sent the entire file, because `lines[-0:]`
+  is the whole list. Values below 1 are now rejected.
+- `sre-log-anomaly` streams the file and keeps only the tail instead of reading it all into
+  memory. It no longer aborts on non-UTF-8 bytes, and it clips a single line to 2,000
+  characters.
+- A malformed `$SRE_AI_MAX_TOKENS`, `$SRE_AI_TIMEOUT` or `$SRE_AI_EFFORT` printed a traceback
+  while the parser was being built. It's now a one-line error. An invalid effort used to reach
+  the API, because argparse doesn't check defaults against `choices`.
+
 ## 0.2.0 — 2026-11
 
 ### Fixed

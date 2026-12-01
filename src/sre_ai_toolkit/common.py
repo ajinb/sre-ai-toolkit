@@ -15,6 +15,8 @@ from typing import Any
 
 import anthropic
 
+from sre_ai_toolkit.redact import redact
+
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "medium"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -43,6 +45,26 @@ class ToolkitError(RuntimeError):
     """A model call finished without a usable answer (refusal, truncation)."""
 
 
+def _env_number(name: str, default: str, kind: type) -> Any:
+    raw = os.environ.get(name, default)
+    try:
+        value = kind(raw)
+    except ValueError:
+        # Raised while building the parser, before `run` can catch anything:
+        # fail with one readable line instead of a traceback.
+        sys.exit(f"error: ${name} must be a number, got {raw!r}")
+    if value <= 0:
+        sys.exit(f"error: ${name} must be positive, got {raw!r}")
+    return value
+
+
+def _env_effort() -> str:
+    effort = os.environ.get("SRE_AI_EFFORT", DEFAULT_EFFORT)
+    if effort not in EFFORTS:
+        sys.exit(f"error: $SRE_AI_EFFORT must be one of {', '.join(EFFORTS)}, got {effort!r}")
+    return effort
+
+
 def add_common_args(parser: argparse.ArgumentParser) -> None:
     g = parser.add_argument_group("model controls")
     g.add_argument(
@@ -53,19 +75,20 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--effort",
         choices=EFFORTS,
-        default=os.environ.get("SRE_AI_EFFORT", DEFAULT_EFFORT),
+        # argparse does not check a default against `choices`.
+        default=_env_effort(),
         help=f"Thinking depth (default: $SRE_AI_EFFORT or {DEFAULT_EFFORT})",
     )
     g.add_argument(
         "--max-tokens",
         type=int,
-        default=int(os.environ.get("SRE_AI_MAX_TOKENS", "16000")),
+        default=_env_number("SRE_AI_MAX_TOKENS", "16000", int),
         help="Output cap per call, thinking included (default: 16000)",
     )
     g.add_argument(
         "--timeout",
         type=float,
-        default=float(os.environ.get("SRE_AI_TIMEOUT", "120")),
+        default=_env_number("SRE_AI_TIMEOUT", "120", float),
         help="Request timeout in seconds (default: 120)",
     )
     g.add_argument(
@@ -75,6 +98,12 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     )
     g.add_argument(
         "--no-usage", action="store_true", help="Do not print the token/cost summary to stderr"
+    )
+    g.add_argument(
+        "--no-redact",
+        action="store_true",
+        help="Send input verbatim. By default tokens, keys and credentials are replaced locally "
+        "with placeholders before anything is sent",
     )
 
 
@@ -128,7 +157,15 @@ def ask(
     json_schema: dict | None = None,
     client: anthropic.Anthropic | None = None,
 ) -> str:
-    """One Claude call honouring the common flags. Returns the reply text ('' on --dry-run)."""
+    """One Claude call honouring the common flags. Returns the reply text ('' on --dry-run).
+
+    The user prompt is redacted locally first unless ``--no-redact`` was given.
+    """
+    if not getattr(args, "no_redact", False):
+        user, findings = redact(user)
+        if findings:
+            summary = ", ".join(f"{n} {kind}" for kind, n in sorted(findings.items()))
+            print(f"[redacted before sending] {summary}", file=sys.stderr)
     output_config: dict[str, Any] = {"effort": args.effort}
     if json_schema is not None:
         output_config["format"] = {"type": "json_schema", "schema": json_schema}
